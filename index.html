@@ -4,12 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#fff8f0">
+<meta name="color-scheme" content="only light">
+<meta name="supported-color-schemes" content="light">
+<meta name="darkreader-lock">
 <meta name="description" content="Chaat menu">
 <title>Chaat Menu</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8D%BD%EF%B8%8F%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600&family=Questrial&display=swap">
 <style>
-:root{--bg:#fff8f0;--green:#1d6b45;--dark:#14472f;--lime:#b5cf3a;--leader:#a9cdb7;--orn:#e0d2ae;--red:#b42318;--chip:#e6f1ea;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+:root{--bg:#fff8f0;--green:#1d6b45;--dark:#14472f;--lime:#b5cf3a;--leader:#a9cdb7;--orn:#e0d2ae;--red:#b42318;--chip:#e6f1ea;color-scheme:only light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 html{scroll-padding-top:env(safe-area-inset-top,0px);background:var(--bg)}
 *{box-sizing:border-box}
 body{-webkit-text-size-adjust:100%;margin:0;background:var(--bg);color:var(--green);font-family:"Quicksand","Segoe UI",system-ui,sans-serif;line-height:1.3}
@@ -74,6 +77,8 @@ h1{font-size:1.25rem;letter-spacing:.06em}
 }
 @media(max-width:340px){h1{font-size:1.1rem}img.logo{width:46px;height:46px}}
 body.saving #app,body.saving #chips,body.saving #staffbar button{pointer-events:none;opacity:.6}
+.stl{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px dotted var(--leader);text-align:left;font-size:.95rem}
+.stn{margin:10px 0 14px;font-size:.8rem;color:#5c7568;text-align:left}
 </style>
 </head>
 <body>
@@ -131,6 +136,9 @@ const cloneDefault = () => normalize(DEFAULT_MENU);
 let data = cloneDefault(), off = new Set(), ver = 0;
 let staffMode = false, editMode = false, pendingRemove = null, rmTimer = null, timer = null, msg = "", pin = "";
 let dirty = false, saving = false, failed = false, fetching = false;
+/* Visit counter: one count per browser session, never on staff phones. No personal data is stored. */
+const SRC = (() => { try { return (new URLSearchParams(location.search).get("s") || "").toLowerCase().slice(0, 10); } catch (e) { return ""; } })();
+let countPending = (() => { try { return !sessionStorage.getItem("chaat_hit") && !localStorage.getItem("chaat_staff"); } catch (e) { return false; } })();
 
 function prune() {
   const names = new Set(data.flatMap(x => x[1].map(i => i[0])));
@@ -152,10 +160,10 @@ try {
 } catch (e) {}
 
 /* ---------- talking to the Google backend ---------- */
-async function api(method, body) {
+async function api(method, body, extra) {
   const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 20000);
   try {
-    const url = method === "GET" ? API_URL + (API_URL.indexOf("?") > -1 ? "&" : "?") + "t=" + Date.now() : API_URL;
+    const url = method === "GET" ? API_URL + (API_URL.indexOf("?") > -1 ? "&" : "?") + "t=" + Date.now() + (extra || "") : API_URL;
     const opt = { method, redirect: "follow", cache: "no-store", signal: ctl.signal };
     if (method === "POST") { opt.body = JSON.stringify(body); opt.headers = { "Content-Type": "text/plain;charset=utf-8" }; }
     const res = await fetch(url, opt);
@@ -167,7 +175,9 @@ async function fetchState() {
   if (!API_URL || fetching) return false;
   fetching = true;
   try {
-    const o = await api("GET");
+    const wantHit = countPending;
+    const o = await api("GET", null, wantHit ? "&hit=1&s=" + encodeURIComponent(SRC) : "");
+    if (wantHit) { countPending = false; try { sessionStorage.setItem("chaat_hit", "1"); } catch (e) {} }
     if (!o || typeof o !== "object" || o.ok === false) throw new Error("bad reply");
     if (staffMode && (dirty || editMode || saving)) return true;
     const before = snap(), pd = data, po = off, pv = ver;
@@ -292,7 +302,8 @@ function renderBar() {
   s1.onclick = () => { blurActive(); editMode = !editMode; pendingRemove = null; if (!dirty) msg = ""; render(); if (!editMode) flush(); };
   const s2 = mk("button", "", "Exit");
   s2.onclick = () => leaveStaff();
-  bar.append(s1, s2);
+  const s3 = mk("button", "", "Visits"); s3.onclick = showStats;
+  bar.append(s3, s1, s2);
 }
 function leaveStaff() {
   blurActive(); staffMode = false; editMode = false; pendingRemove = null; msg = "";
@@ -333,6 +344,38 @@ function toggle(name) {
   render(); saveSoon();
 }
 
+/* ---------- visit numbers (staff only) ---------- */
+async function showStats() {
+  if (document.getElementById("pinmodal")) return;
+  const o = document.createElement("div"); o.id = "pinmodal";
+  const box = document.createElement("div"); box.className = "pinbox";
+  const t = document.createElement("div"); t.className = "pint"; t.textContent = "Visits";
+  const body = document.createElement("div"); body.textContent = "Loading…";
+  const cl = document.createElement("button"); cl.className = "btn"; cl.textContent = "Close";
+  const done = () => o.remove(); cl.onclick = done;
+  o.addEventListener("click", e => { if (e.target === o) done(); });
+  box.append(t, body, cl); o.appendChild(box); document.body.appendChild(o);
+  try {
+    const r = await api("POST", { action: "stats", pin: pin });
+    if (!r || !r.ok) throw new Error("no stats");
+    const h = r.hits || {};
+    const tot = d => { const x = h[d]; return x ? (x.nfc || 0) + (x.qr || 0) + (x.web || 0) : 0; };
+    const ist = n => new Date(Date.now() + 19800000 - n * 86400000).toISOString().slice(0, 10);
+    let w7 = 0, w30 = 0; const src = { nfc: 0, qr: 0, web: 0 };
+    for (let i = 0; i < 30; i++) {
+      const d = ist(i), x = h[d] || {}, n = tot(d);
+      if (i < 7) w7 += n; w30 += n;
+      src.nfc += x.nfc || 0; src.qr += x.qr || 0; src.web += x.web || 0;
+    }
+    body.textContent = "";
+    const line = (a, b) => { const l = mk("div", "stl"); l.append(mk("span", "", a), mk("strong", "", String(b))); body.appendChild(l); };
+    line("Today", tot(ist(0))); line("Yesterday", tot(ist(1)));
+    line("Last 7 days", w7); line("Last 30 days", w30);
+    line("NFC tag (30 days)", src.nfc); line("QR code (30 days)", src.qr); line("Other links (30 days)", src.web);
+    body.appendChild(mk("div", "stn", "A visit is one phone opening the menu, counted once per browser session. Staff phones are not counted."));
+  } catch (e) { body.textContent = "Could not load the numbers. Try again."; }
+}
+
 /* ---------- staff PIN: checked by the server, never stored in this page ---------- */
 function askPin() {
   if (document.getElementById("pinmodal")) return;
@@ -353,7 +396,7 @@ function askPin() {
     busy = true; ok.disabled = true; err.textContent = "Checking…";
     try {
       const r = await api("POST", { action: "check", pin: v });
-      if (r && r.ok) { pin = v; close(); staffMode = true; msg = ""; await fetchState(); render(); return; }
+      if (r && r.ok) { pin = v; try { localStorage.setItem("chaat_staff", "1"); } catch (e) {} close(); staffMode = true; msg = ""; await fetchState(); render(); return; }
       err.textContent = (r && r.error === "locked") ? "Too many attempts. Try again in a few minutes." : "Wrong PIN";
       inp.value = "";
     } catch (e) { err.textContent = "Could not reach the menu server. Try again."; }
